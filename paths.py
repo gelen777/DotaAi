@@ -71,3 +71,24 @@ def save_config(cfg):
 
 def resource(*parts):
     return os.path.join(RES_DIR, *parts)
+
+
+LOG_PATH = os.path.join(DATA_DIR, "dota_ai.log")
+
+
+def log(*parts):
+    """Пишет в журнал (файл) и, если есть консоль, в консоль. Никогда не падает:
+    в .exe без консоли sys.stdout = None, а в консоли Windows может не быть UTF-8."""
+    import time
+    line = time.strftime("%H:%M:%S ") + " ".join(str(p) for p in parts)
+    try:
+        with open(LOG_PATH, "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+    except OSError:
+        pass
+    try:
+        if sys.stdout:
+            sys.stdout.write(line.encode(sys.stdout.encoding or "utf-8", "replace")
+                             .decode(sys.stdout.encoding or "utf-8") + "\n")
+    except Exception:
+        pass

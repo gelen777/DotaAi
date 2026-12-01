@@ -1,4 +1,5 @@
 """Необязательный ИИ-советник на Claude API. Нужен ключ в config.json (anthropic_api_key)."""
+from paths import log
 
 SYSTEM = (
     "Ты — тренер по Dota 2. По краткому описанию матча дай 3-5 конкретных советов на русском: "
@@ -16,7 +17,7 @@ class AIAdvisor:
                 import anthropic
                 self.client = anthropic.Anthropic(api_key=api_key)
             except ImportError:
-                print("[ИИ] пакет anthropic не установлен: pip install anthropic")
+                log("[ИИ] пакет anthropic не установлен: pip install anthropic")
 
     @property
     def available(self) -> bool:

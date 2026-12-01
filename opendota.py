@@ -7,7 +7,7 @@ import os
 import time
 import urllib.request
 
-from paths import CACHE_DIR
+from paths import CACHE_DIR, log
 
 BASE = "https://api.opendota.com/api"
 CACHE_TTL = 24 * 3600  # сутки
@@ -38,7 +38,7 @@ class OpenDota:
                 json.dump(data, f)
             return data
         except Exception as e:  # нет сети / API лежит — пользуемся старым кэшем, если он есть
-            print(f"[OpenDota] {path}: {e}")
+            log(f"[OpenDota] {path}: {e}")
             if os.path.exists(cache_file):
                 with open(cache_file, encoding="utf-8") as f:
                     return json.load(f)

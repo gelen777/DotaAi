@@ -22,9 +22,13 @@ from ai_advisor import AIAdvisor
 from assistant import GSIServer, Overlay
 from engine import Advisor, fmt_time
 from opendota import OpenDota
-from paths import DATA_DIR, load_config, save_config
+from paths import DATA_DIR, load_config, log, resource, save_config
 
-VERSION = open(__import__("paths").resource("VERSION")).read().strip() if __import__("os").path.exists(__import__("paths").resource("VERSION")) else "dev"
+try:
+    with open(resource("VERSION"), encoding="utf-8") as _f:
+        VERSION = _f.read().strip()
+except OSError:
+    VERSION = "dev"
 
 # ---------------------------------------------------------------- оформление
 BG = "#0f1318"
@@ -789,13 +793,22 @@ class App(tk.Tk):
     def bind_hotkeys(self):
         try:
             import keyboard
-            keyboard.unhook_all_hotkeys()
-            hk = self.cfg["hotkeys"]
-            for name, ev in (("toggle_overlay", "overlay"), ("toggle_assistant", "assistant"),
-                             ("enemies", "enemies"), ("ask_ai", "ai")):
-                keyboard.add_hotkey(hk[name], lambda e=ev: self.events.put(e))
-        except Exception as e:  # нет пакета keyboard или нет прав — работают кнопки
-            print("Горячие клавиши недоступны:", e)
+        except Exception as e:  # нет пакета — работают кнопки
+            log("Горячие клавиши недоступны:", e)
+            return
+        for h in getattr(self, "_hotkey_handles", []):
+            try:
+                keyboard.remove_hotkey(h)
+            except (KeyError, ValueError, AttributeError):
+                pass
+        self._hotkey_handles = []
+        hk = self.cfg["hotkeys"]
+        for name, ev in (("toggle_overlay", "overlay"), ("toggle_assistant", "assistant"),
+                         ("enemies", "enemies"), ("ask_ai", "ai")):
+            try:
+                self._hotkey_handles.append(keyboard.add_hotkey(hk[name], lambda e=ev: self.events.put(e)))
+            except Exception as e:  # неверная клавиша или нет прав — работают кнопки
+                log(f"Горячая клавиша {hk[name]!r} не назначена:", e)
 
     def toggle_assistant(self):
         if self.overlay:
