@@ -118,9 +118,21 @@ def run():
     req = urllib.request.Request(f"http://127.0.0.1:{cfg['gsi_port']}/", data=json.dumps(state).encode(),
                                  method="POST")
     urllib.request.urlopen(req, timeout=5).read()
-    app.frame.v_enemies.set("хускар, рики, войд, lina, sniper")
+    app.frame.v_enemies.set("урса акс бара лион рубик")
     app.frame.apply_enemies()
-    pump(app, 2)
+    pump(app, 0.5)
+    ok(app.advisor.enemies == ["ursa", "axe", "spirit_breaker", "lion", "rubick"],
+       "враги без запятых по-русски: урса акс бара лион рубик")
+    app.frame.v_enemies.set("Huskar Riki Faceless Void Lina Sniper")
+    app.frame.apply_enemies()
+    ok(app.advisor.enemies == ["huskar", "riki", "faceless_void", "lina", "sniper"], "враги по-английски без запятых")
+    for _ in range(30):  # картинки предметов качаются с сервера Steam
+        pump(app, 0.5)
+        if app.overlay.text.image_names():
+            break
+    if app.od.heroes:  # есть интернет
+        ok(len(app.overlay.text.image_names()) > 0, "картинки предметов показаны")
+    log.append(f"INFO картинок в оверлее: {len(app.overlay.text.image_names())}")
     ok(app.server.connected, "данные из игры (GSI) приняты")
     text = app.overlay.text.get("1.0", "end")
     ok("Против врагов" in text and "Spirit Vessel" in text, "оверлей показывает контр-предметы")
@@ -128,6 +140,21 @@ def run():
     if app.od.heroes:
         ok("Вещи (популярная сборка)" in text, "оверлей показывает сборку по статистике OpenDota")
     log.append("INFO overlay:\n" + text.strip())
+    # окно справа над инвентарём
+    o = app.overlay
+    ok(o.win.winfo_x() > o.win.winfo_screenwidth() // 2, "окно подсказок стоит справа, у инвентаря")
+    # ввод врагов прямо поверх игры (F7)
+    app.events.put("enemies")
+    pump(app, 0.8)
+    ok(o.enemy_bar.winfo_ismapped(), "F7 открывает поле врагов поверх игры")
+    o.enemy_var.set("урса акс бара лион рубик")
+    o.apply_enemy_input()
+    pump(app, 0.5)
+    ok(app.advisor.enemies == ["ursa", "axe", "spirit_breaker", "lion", "rubick"] and not o.enemy_bar.winfo_ismapped(),
+       "враги введены поверх игры, поле закрылось")
+    ok("Spirit Breaker" in app.frame.enemy_info.cget("text"), "панель управления тоже обновилась")
+    o.render(True)
+    log.append("INFO overlay (урса акс бара лион рубик):\n" + o.text.get("1.0", "end").strip())
     app.overlay.win.geometry("430x460+1060+40")
     pump(app, 0.5)
     snap("8_panel", app)
@@ -137,7 +164,7 @@ def run():
     pump(app, 0.6)
     tips = app.overlay.text.get("1.0", "end")
     ok("Советы" in tips and ("сентри" in tips or "TP" in tips or "телепорт" in tips), "советы работают без ключа")
-    log.append("INFO tips:\n" + "\n".join(app.overlay.ai_lines))
+    log.append("INFO tips:\n" + "\n".join(x[1] if isinstance(x, tuple) else x for x in app.overlay.ai_lines))
     snap("10_tips", app.overlay.win)
 
     app.toggle_assistant()

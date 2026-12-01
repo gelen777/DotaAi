@@ -34,11 +34,12 @@ DEFAULT_CONFIG = {
     "anthropic_api_key": "",
     "ai_model": "claude-haiku-5-5",
     "hotkeys": {"toggle_overlay": "f8", "toggle_assistant": "f9", "enemies": "f7", "ask_ai": "f10"},
-    "overlay": {"x": 20, "y": 120, "width": 430, "height": 440, "opacity": 0.85, "font_size": 10},
+    "overlay": {"x": None, "y": None, "width": 430, "height": 440, "opacity": 0.85, "font_size": 10},
     "timer_warning_seconds": 20,
     "timers": [["Баунти-руны", 0, 180], ["Пауэр-руна", 360, 120],
                ["Руны мудрости", 420, 420], ["Лотосы", 180, 180]],
     "autostart_assistant": True,
+    "minimize_panel_in_game": True,
 }
 
 
@@ -59,6 +60,8 @@ def load_config():
                 _merge(cfg, json.load(f))
         except (OSError, ValueError):
             pass
+    if cfg["overlay"].get("x") == 20 and cfg["overlay"].get("y") == 120:  # старое место слева → к инвентарю
+        cfg["overlay"]["x"] = cfg["overlay"]["y"] = None
     if not cfg["gsi_token"]:
         cfg["gsi_token"] = "dota_ai_" + secrets.token_hex(6)
     return cfg

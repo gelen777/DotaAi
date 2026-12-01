@@ -19,6 +19,19 @@ CONTROL = {"lion", "shadow_shaman", "axe", "legion_commander", "enigma", "magnat
            "earthshaker", "tidehunter", "bane", "faceless_void", "doom_bringer", "sand_king"}
 
 
+ICON_WORDS = [("свиток телепорта", "tpscroll"), ("сентри", "ward_sentry"), ("Spirit Vessel", "spirit_vessel"),
+              ("BKB", "black_king_bar"), ("Mjollnir", "mjollnir"), ("Ghost Scepter", "ghost"),
+              ("Aegis", "aegis"), ("Pipe", "pipe")]
+
+
+def _with_icon(text):
+    """Если совет про конкретный предмет — показываем его картинку."""
+    for word, key in ICON_WORDS:
+        if word in text:
+            return (key, text)
+    return text
+
+
 def _has(owned, *keys):
     return any(k in owned for k in keys)
 
@@ -91,5 +104,5 @@ def advise(adv) -> list:
         tips.append((2, f"Опаснее всех для тебя {adv.od.hero_name(hard[0][1])} — не дерись с ним один на один"))
 
     tips.sort(key=lambda t: t[0])
-    out = [t for _, t in tips[:5]]
+    out = [_with_icon(t) for _, t in tips[:5]]
     return out or ["Всё идёт ровно: фарми, держи обзор и следи за таймингами рун."]

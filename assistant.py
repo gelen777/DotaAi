@@ -4,6 +4,7 @@
 Запускается из app.py (панель управления); `python assistant.py` — запуск без панели.
 """
 import json
+import sys
 import threading
 import time
 import tkinter as tk
@@ -48,6 +49,27 @@ class GSIServer:
         return time.time() - self.last_packet < 35  # heartbeat GSI = 30 c
 
 
+# ---------------------------------------------------------------- фокус окна (Windows)
+def _foreground_window():
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+        return ctypes.windll.user32.GetForegroundWindow()
+    except Exception:
+        return None
+
+
+def _restore_window(hwnd):
+    if not hwnd:
+        return
+    try:
+        import ctypes
+        ctypes.windll.user32.SetForegroundWindow(hwnd)
+    except Exception:
+        pass
+
+
 # ---------------------------------------------------------------- Оверлей
 class Overlay:
     """Полупрозрачное окно поверх игры. Создаётся как Toplevel внутри приложения."""
@@ -70,6 +92,8 @@ class Overlay:
             self.win.attributes("-alpha", o.get("opacity", 0.85))
         except tk.TclError:
             pass
+        if o.get("x") is None or o.get("y") is None:
+            o["x"], o["y"] = self.inventory_position()
         self.win.geometry(f"{o['width']}x{o['height']}+{o['x']}+{o['y']}")
         self.win.configure(bg="#11151c")
 
@@ -78,9 +102,8 @@ class Overlay:
         self.title = tk.Label(bar, text="● Помощник ВКЛ", fg="#5fd068", bg="#1d2633",
                               font=("Segoe UI", 10, "bold"))
         self.title.pack(side="left", padx=6, pady=3)
-        for txt, cmd in (("—", self.toggle_visible), ("ИИ", self.ask_ai),
-                         ("Враги", lambda: self.on_enemies and self.on_enemies()),
-                         ("Вкл/Выкл", self.toggle_enabled)):
+        for txt, cmd in (("—", self.toggle_visible), ("📍", self.snap_to_inventory), ("Совет", self.ask_ai),
+                         ("Враги", self.open_enemy_input), ("Вкл/Выкл", self.toggle_enabled)):
             tk.Button(bar, text=txt, command=cmd, bg="#2a3546", fg="white", bd=0, relief="flat",
                       activebackground="#3a4a60", activeforeground="white",
                       font=("Segoe UI", 8), padx=6, highlightthickness=0).pack(side="right", padx=2, pady=2)
@@ -89,12 +112,74 @@ class Overlay:
             w.bind("<B1-Motion>", self._move)
             w.bind("<ButtonRelease-1>", self._end_move)
 
+        # поле ввода врагов прямо поверх игры (F7)
+        self.enemy_bar = tk.Frame(self.win, bg="#2a1d1d")
+        tk.Label(self.enemy_bar, text="Враги:", bg="#2a1d1d", fg="#f0b429",
+                 font=("Segoe UI", 9, "bold")).pack(side="left", padx=(6, 4), pady=4)
+        self.enemy_var = tk.StringVar()
+        self.enemy_entry = tk.Entry(self.enemy_bar, textvariable=self.enemy_var, bg="#11151c", fg="white",
+                                    insertbackground="white", relief="flat", font=("Segoe UI", 10))
+        self.enemy_entry.pack(side="left", fill="x", expand=True, ipady=3, pady=4)
+        tk.Label(self.enemy_bar, text="Enter", bg="#2a1d1d", fg="#8a94a6",
+                 font=("Segoe UI", 8)).pack(side="left", padx=6)
+        self.enemy_entry.bind("<Return>", lambda e: self.apply_enemy_input())
+        self.enemy_entry.bind("<Escape>", lambda e: self.close_enemy_input())
+        self.enemy_msg = ""
+        self._prev_window = None
+
+        hk = cfg["hotkeys"]
+        self.footer = tk.Label(self.win, bg="#161c25", fg="#6f7a8b", font=("Segoe UI", 8),
+                               text=f"{hk['toggle_assistant'].upper()} вкл/выкл · {hk['enemies'].upper()} враги · "
+                                    f"{hk['ask_ai'].upper()} совет · {hk['toggle_overlay'].upper()} скрыть")
+        self.footer.pack(side="bottom", fill="x")
+
         fs = o.get("font_size", 10)
         self.text = tk.Text(self.win, bg="#11151c", fg="#e6e6e6", bd=0, wrap="word",
                             font=("Segoe UI", fs), padx=8, pady=6, highlightthickness=0)
         self.text.pack(fill="both", expand=True)
         self.text.tag_configure("h", foreground="#f0b429", font=("Segoe UI", fs, "bold"))
         self.text.tag_configure("dim", foreground="#8a94a6")
+        self.text.tag_configure("item", lmargin2=50, spacing1=2, spacing3=2)
+        from icons import IconCache
+        self.icons = IconCache(advisor.od)
+
+    # ---------- положение: справа над инвентарём ----------
+    def inventory_position(self):
+        o = self.cfg["overlay"]
+        sw, sh = self.win.winfo_screenwidth(), self.win.winfo_screenheight()
+        hud = int(sh * 0.23)  # нижняя панель Dota (инвентарь) — примерно 23% высоты экрана
+        return max(0, sw - o["width"] - 12), max(0, sh - hud - o["height"] - 8)
+
+    def snap_to_inventory(self):
+        x, y = self.inventory_position()
+        self.cfg["overlay"]["x"], self.cfg["overlay"]["y"] = x, y
+        self.win.geometry(f"+{x}+{y}")
+
+    # ---------- ввод врагов поверх игры ----------
+    def open_enemy_input(self):
+        self._prev_window = _foreground_window()
+        if not self.visible:
+            self.set_visible(True)
+        self.enemy_var.set(" ".join(self.advisor.od.hero_name(e) for e in self.advisor.enemies))
+        self.enemy_bar.pack(after=self.win.winfo_children()[0], fill="x")
+        self.win.lift()
+        self.win.focus_force()
+        self.enemy_entry.focus_force()
+        self.enemy_entry.select_range(0, "end")
+
+    def apply_enemy_input(self):
+        found, unknown = self.advisor.set_enemies(self.enemy_var.get())
+        names = ", ".join(self.advisor.od.hero_name(e) for e in found)
+        self.enemy_msg = (f"Не понял: {', '.join(unknown)}. " if unknown else "") + (f"Враги: {names}" if names else "")
+        self.ai_lines = []
+        if self.on_enemies:
+            self.on_enemies(self.enemy_var.get())
+        if not unknown:
+            self.close_enemy_input()
+
+    def close_enemy_input(self):
+        self.enemy_bar.pack_forget()
+        _restore_window(self._prev_window)  # вернуть фокус в Dota 2
 
     # ---------- перетаскивание (позиция запоминается) ----------
     def _start_move(self, e):
@@ -155,6 +240,8 @@ class Overlay:
                             "• В параметрах запуска Dota 2 должен стоять -gamestateintegration.\n"
                             "• Режим экрана — «Окно без рамки», иначе окно не будет видно.", "dim")
         else:
+            if self.enemy_msg and self.enemy_bar.winfo_ismapped():
+                t.insert("end", self.enemy_msg + "\n\n", "dim")
             try:
                 sections = self.advisor.analyze()
             except Exception as e:  # не роняем оверлей из-за неожиданных данных
@@ -164,7 +251,18 @@ class Overlay:
             for title, lines in sections.items():
                 t.insert("end", title + "\n", "h")
                 for line in lines:
-                    t.insert("end", "• " + line + "\n")
+                    if isinstance(line, tuple):  # (предмет, текст) — с картинкой
+                        key, txt = line
+                        img = self.icons.get(key)
+                        if img is not None:
+                            idx = t.index("end-1c")
+                            t.image_create("end", image=img, padx=2, pady=1)
+                            t.tag_add("item", idx)
+                            t.insert("end", "  " + txt + "\n", "item")
+                        else:
+                            t.insert("end", "• " + txt + "\n")
+                    else:
+                        t.insert("end", "• " + line + "\n")
                 t.insert("end", "\n")
         t.configure(state="disabled")
 

@@ -1,13 +1,76 @@
 """Движок анализа: получает состояние игры из GSI и выдаёт подсказки."""
 import difflib
+import re
 
-from knowledge import ALIASES, CONSUMABLES, COUNTERS, DEFAULT_TIMERS, prettify
+from knowledge import CONSUMABLES, COUNTERS, DEFAULT_TIMERS, HEROES, prettify
 
 
 def fmt_time(sec: int) -> str:
     sign = "-" if sec < 0 else ""
     sec = abs(int(sec))
     return f"{sign}{sec // 60}:{sec % 60:02d}"
+
+
+# ---------------------------------------------------------------- распознавание героев
+MULTIWORD = ["анти маг", "арк варден", "лон друид", "кристал мейден", "дарк сир", "дарк виллоу",
+             "дез профет", "драгон найт", "ерс спирит", "элдер титан", "фейслес войд", "natures prophet",
+             "квин оф пейн", "праймал бист", "сенд кинг", "санд кинг", "шадоу демон", "шадоу финд",
+             "тимбер сав", "врейт кинг", "скелетон кинг", "спирит брейкер", "шторм спирит", "войд спирит",
+             "войд спирт", "вич доктор", "манки кинг", "найт сталкер", "фантом ассасин", "фантом лансер",
+             "аутворлд девоурер", "outworld devourer"]
+
+
+def normalize(text: str) -> str:
+    t = text.lower().replace("ё", "е").replace("'", "").replace("’", "").replace("`", "")
+    t = re.sub(r"[-_.]", " ", t)
+    return re.sub(r"\s+", " ", t).strip()
+
+
+def _build_names():
+    names = {}
+    for internal, (english, aliases) in HEROES.items():
+        for ph in MULTIWORD:
+            aliases = aliases.replace(ph, ph.replace(" ", "_"))
+        variants = [english, internal] + [a.replace("_", " ") for a in aliases.split()]
+        for v in variants:
+            names.setdefault(normalize(v), internal)
+    return names
+
+
+NAMES = _build_names()
+MAX_WORDS = max(len(k.split()) for k in NAMES)
+
+
+def parse_heroes(text: str):
+    """«урса акс бара лион рубик», «Ursa, Axe, Spirit Breaker», «войд, шадоу финд» → внутренние имена.
+    Понимает пробелы, запятые, переносы строк, русские/английские названия, сленг и опечатки."""
+    tokens = [t for t in re.split(r"[,;/\n\s]+", normalize(text.replace(",", " , "))) if t]
+    found, unknown, i = [], [], 0
+    singles = [k for k in NAMES if " " not in k]
+    multis = [k for k in NAMES if " " in k]
+    while i < len(tokens):
+        hit = None
+        for span in range(min(MAX_WORDS, len(tokens) - i), 0, -1):  # сначала самые длинные совпадения
+            phrase = " ".join(tokens[i:i + span])
+            if phrase in NAMES:
+                hit = (NAMES[phrase], span)
+                break
+        if not hit and i + 1 < len(tokens):  # опечатка в названии из двух слов
+            m = difflib.get_close_matches(" ".join(tokens[i:i + 2]), multis, n=1, cutoff=0.85)
+            if m:
+                hit = (NAMES[m[0]], 2)
+        if not hit:  # опечатка в одном слове
+            m = difflib.get_close_matches(tokens[i], singles, n=1, cutoff=0.75 if len(tokens[i]) > 3 else 0.9)
+            if m:
+                hit = (NAMES[m[0]], 1)
+        if hit:
+            if hit[0] not in found:
+                found.append(hit[0])
+            i += hit[1]
+        else:
+            unknown.append(tokens[i])
+            i += 1
+    return found, unknown
 
 
 class Advisor:
@@ -29,31 +92,11 @@ class Advisor:
             self.my_hero = name.replace("npc_dota_hero_", "")
 
     def resolve_hero(self, text: str):
-        t = text.strip().lower()
-        if not t:
-            return None
-        if t in ALIASES:
-            return ALIASES[t]
-        names = {}
-        for internal, h in self.od.heroes.items():
-            names[h["localized_name"].lower()] = internal
-            names[internal.replace("_", " ")] = internal
-        for internal in COUNTERS:
-            names.setdefault(internal.replace("_", " "), internal)
-        if t in names:
-            return names[t]
-        m = difflib.get_close_matches(t, list(names) + list(ALIASES), n=1, cutoff=0.6)
-        if m:
-            return ALIASES.get(m[0]) or names[m[0]]
-        return None
+        found, unknown = parse_heroes(text)
+        return found[0] if found and not unknown else None
 
     def set_enemies(self, text: str):
-        found, unknown = [], []
-        for part in text.replace(";", ",").split(","):
-            if not part.strip():
-                continue
-            h = self.resolve_hero(part)
-            (found if h else unknown).append(h or part.strip())
+        found, unknown = parse_heroes(text)
         self.enemies = found[:5]
         return found, unknown
 
@@ -147,8 +190,8 @@ class Advisor:
             for key in recs[:4]:
                 cost = self.od.item_cost(key)
                 need = cost - gold
-                lines.append(f"{self.od.item_name(key)} ({cost})" +
-                             (" — хватает золота ✔" if need <= 0 else f" — не хватает {need}"))
+                lines.append((key, f"{self.od.item_name(key)} ({cost})" +
+                              (" — хватает золота ✔" if need <= 0 else f" — не хватает {need}")))
             if lines:
                 out["Вещи (популярная сборка)"] = lines
 
@@ -170,7 +213,7 @@ class Advisor:
             # сначала вещи, которые закрывают сразу нескольких врагов
             for key, reasons in sorted(items_needed.items(), key=lambda kv: -len(kv[1]))[:5]:
                 who = ", ".join(r[0] for r in reasons)
-                lines.append(f"{self.od.item_name(key)} — против {who}: {reasons[0][1]}")
+                lines.append((key, f"{self.od.item_name(key)} — против {who}: {reasons[0][1]}"))
             no_data = [self.od.hero_name(e) for e in self.enemies if e not in COUNTERS]
             if no_data:
                 lines.append("Нет в базе: " + ", ".join(no_data) + " (F10 — спросить ИИ)")

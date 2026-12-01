@@ -55,7 +55,7 @@ class OpenDota:
         items = self._get("/constants/items") or {}
         for key, it in items.items():
             self.items[key] = {"dname": it.get("dname") or key, "cost": it.get("cost") or 0,
-                               "assembled": bool(it.get("components"))}
+                               "assembled": bool(it.get("components")), "img": it.get("img")}
         self.item_ids = self._get("/constants/item_ids") or {}
         return bool(self.heroes)
 
@@ -76,7 +76,10 @@ class OpenDota:
 
     def hero_name(self, internal: str) -> str:
         internal = internal.replace("npc_dota_hero_", "")
-        return self.heroes.get(internal, {}).get("localized_name") or internal.replace("_", " ").title()
+        if internal in self.heroes:
+            return self.heroes[internal]["localized_name"]
+        from knowledge import HEROES
+        return HEROES[internal][0] if internal in HEROES else internal.replace("_", " ").title()
 
     # ---------- статистика по герою ----------
     def item_popularity(self, internal: str):

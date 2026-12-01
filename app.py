@@ -332,7 +332,7 @@ class Wizard(tk.Frame):
         self.head("Горячие клавиши", "Работают поверх игры. Чтобы поменять, щёлкните поле и нажмите новую клавишу.")
         names = {"toggle_assistant": ("Включить / выключить помощника", "Пауза: окно остаётся, но анализ останавливается."),
                  "toggle_overlay": ("Показать / скрыть окно", "Убрать окно с экрана, например в напряжённой драке."),
-                 "enemies": ("Ввести героев противника", "Откроет панель с полем для вражеских героев."),
+                 "enemies": ("Ввести героев противника", "Поле ввода появится прямо поверх игры. Enter — применить, Esc — закрыть."),
                  "ask_ai": ("Получить совет", "Работает без ключа. С ключом Claude советы пишет ИИ.")}
         grid = tk.Frame(self.body, bg=BG)
         grid.pack(fill="x")
@@ -784,7 +784,7 @@ class App(tk.Tk):
                 self.destroy()
                 return
         if self.overlay is None:
-            self.overlay = Overlay(self, cfg, self.advisor, self.ai, on_enemies=self.open_enemies)
+            self.overlay = Overlay(self, cfg, self.advisor, self.ai, on_enemies=self.enemies_from_overlay)
             self.overlay.set_enabled(cfg.get("autostart_assistant", True))
         else:
             self.overlay.ai = self.ai
@@ -827,6 +827,18 @@ class App(tk.Tk):
             self.overlay.ask_ai()
 
     def open_enemies(self):
+        """F7: ввод врагов прямо поверх игры."""
+        if self.overlay:
+            self.overlay.open_enemy_input()
+        else:
+            self.open_panel_enemies()
+
+    def enemies_from_overlay(self, text):
+        if isinstance(self.frame, Panel):
+            self.frame.v_enemies.set(text)
+            self.frame.apply_enemies()
+
+    def open_panel_enemies(self):
         self.deiconify()
         self.lift()
         self.attributes("-topmost", True)
@@ -840,6 +852,11 @@ class App(tk.Tk):
             {"overlay": self.toggle_overlay, "assistant": self.toggle_assistant,
              "enemies": self.open_enemies, "ai": self.ask_ai}[self.events.get()]()
         connected = self.server is not None and self.server.connected
+        # матч начался — убираем панель, чтобы не мешала; всё управление в окне поверх игры
+        if connected and not getattr(self, "_auto_minimized", False) and self.cfg.get("minimize_panel_in_game", True):
+            self._auto_minimized = True
+            if isinstance(self.frame, Panel) and "--selftest" not in sys.argv:
+                self.iconify()
         if self.overlay:
             self.overlay.render(connected)
         if isinstance(self.frame, Panel):
