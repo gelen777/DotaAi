@@ -133,6 +133,13 @@ def run():
     snap("8_panel", app)
     snap("9_overlay", app.overlay.win)
 
+    app.ask_ai()
+    pump(app, 0.6)
+    tips = app.overlay.text.get("1.0", "end")
+    ok("Советы" in tips and ("сентри" in tips or "TP" in tips or "телепорт" in tips), "советы работают без ключа")
+    log.append("INFO tips:\n" + "\n".join(app.overlay.ai_lines))
+    snap("10_tips", app.overlay.win)
+
     app.toggle_assistant()
     pump(app, 0.6)
     ok("на паузе" in app.overlay.text.get("1.0", "end"), "помощник выключается")

@@ -124,8 +124,12 @@ class Overlay:
         self.set_visible(not self.visible)
 
     def ask_ai(self):
-        if not self.ai.available:
-            self.ai_lines = ["ИИ-советник выключен: добавьте ключ Claude API в настройках"]
+        if not self.ai.available:  # без ключа — встроенный советник, мгновенно и бесплатно
+            import local_advisor
+            try:
+                self.ai_lines = local_advisor.advise(self.advisor)
+            except Exception as e:
+                self.ai_lines = [f"Ошибка советника: {e}"]
             return
         self.ai_lines = ["Думаю..."]
         situation = self.advisor.summary_for_ai()
@@ -156,7 +160,7 @@ class Overlay:
             except Exception as e:  # не роняем оверлей из-за неожиданных данных
                 sections = {"Ошибка анализа": [str(e)]}
             if self.ai_lines:
-                sections["Советы ИИ"] = self.ai_lines
+                sections["Советы ИИ" if self.ai.available else "Советы"] = self.ai_lines
             for title, lines in sections.items():
                 t.insert("end", title + "\n", "h")
                 for line in lines:

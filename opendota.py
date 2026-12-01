@@ -49,7 +49,8 @@ class OpenDota:
         heroes = self._get("/constants/heroes") or {}
         for h in heroes.values():
             internal = h["name"].replace("npc_dota_hero_", "")
-            self.heroes[internal] = {"id": h["id"], "localized_name": h["localized_name"]}
+            self.heroes[internal] = {"id": h["id"], "localized_name": h["localized_name"],
+                                    "roles": h.get("roles") or []}
             self.hero_by_id[h["id"]] = internal
         items = self._get("/constants/items") or {}
         for key, it in items.items():
@@ -69,6 +70,9 @@ class OpenDota:
         """Собранный предмет (есть компоненты). Если справочника нет — считаем собранным."""
         it = self.items.get(key.replace("item_", ""))
         return True if it is None else it.get("assembled", True)
+
+    def hero_roles(self, internal: str) -> list:
+        return self.heroes.get(internal.replace("npc_dota_hero_", ""), {}).get("roles", [])
 
     def hero_name(self, internal: str) -> str:
         internal = internal.replace("npc_dota_hero_", "")

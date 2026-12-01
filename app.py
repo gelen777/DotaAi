@@ -120,7 +120,7 @@ def entry(parent, var, width=50, show=None):
 
 # ================================================================ Мастер установки
 class Wizard(tk.Frame):
-    STEPS = ["Добро пожаловать", "Папка Dota 2", "Компоненты", "ИИ-советник",
+    STEPS = ["Добро пожаловать", "Папка Dota 2", "Компоненты", "Claude (по желанию)",
              "Горячие клавиши", "Настройка игры", "Установка"]
 
     def __init__(self, app):
@@ -300,8 +300,9 @@ class Wizard(tk.Frame):
 
     # ---------- 3. ИИ ----------
     def page3(self):
-        self.head("ИИ-советник (необязательно)",
-                  "По кнопке «ИИ» или клавише Claude разберёт ситуацию в матче и даст 3–5 советов.")
+        self.head("Claude — по желанию, можно пропустить",
+                  "Советы по кнопке «Совет» работают и без ключа: их даёт встроенный советник. "
+                  "Ключ Claude нужен, только если хотите, чтобы советы писал настоящий ИИ.")
         tk.Label(self.body, text="Ключ Claude API", bg=BG, fg=TXT, font=F(10, "bold")).pack(anchor="w")
         row = tk.Frame(self.body, bg=BG)
         row.pack(fill="x", pady=(4, 0))
@@ -319,8 +320,8 @@ class Wizard(tk.Frame):
         cb.pack(anchor="w")
         tk.Label(self.body, text="Haiku — самая быстрая и дешёвая, её хватает для подсказок в игре.",
                  bg=BG, fg=DIM, font=F(9)).pack(anchor="w", pady=(4, 0))
-        hint_box(self.body, "Шаг можно пропустить: оставьте поле пустым. Сборки, контр-предметы и таймеры "
-                            "работают без ключа, бесплатно, на статистике OpenDota. Ключ хранится только "
+        hint_box(self.body, "Не знаете, что это, — просто нажмите «Далее». Всё работает бесплатно и без ключа: "
+                            "сборки, контр-предметы, таймеры и советы. Ключ платный и хранится только "
                             "на этом компьютере, в " + DATA_DIR + ".").pack(fill="x", pady=(16, 0))
 
     def toggle_key(self):
@@ -332,7 +333,7 @@ class Wizard(tk.Frame):
         names = {"toggle_assistant": ("Включить / выключить помощника", "Пауза: окно остаётся, но анализ останавливается."),
                  "toggle_overlay": ("Показать / скрыть окно", "Убрать окно с экрана, например в напряжённой драке."),
                  "enemies": ("Ввести героев противника", "Откроет панель с полем для вражеских героев."),
-                 "ask_ai": ("Спросить ИИ-советника", "Нужен ключ Claude API (предыдущий шаг).")}
+                 "ask_ai": ("Получить совет", "Работает без ключа. С ключом Claude советы пишет ИИ.")}
         grid = tk.Frame(self.body, bg=BG)
         grid.pack(fill="x")
         for r, (k, (t, tip)) in enumerate(names.items()):
@@ -448,7 +449,7 @@ class Wizard(tk.Frame):
                 ("ИИ-помощник", "да"),
                 ("ИИ-бот для лобби", "да" if self.v_bots.get() else "нет"),
                 ("Ярлыки", "да" if self.v_short.get() else "нет"),
-                ("ИИ-советник", "включён" if self.v_key.get().strip() else "без ключа"),
+                ("Советник", "Claude (ИИ)" if self.v_key.get().strip() else "встроенный, бесплатно"),
                 ("Клавиши", ", ".join(f"{v.get().upper()}" for v in self.v_hk.values()))]
         grid = tk.Frame(self.body, bg=CARD, highlightthickness=1, highlightbackground=LINE)
         grid.pack(fill="x")
@@ -559,9 +560,9 @@ class Panel(tk.Frame):
         self.b_overlay = button(row, "Скрыть окно", app.toggle_overlay)
         self.b_overlay.pack(side="left")
         Tooltip(self.b_overlay, f"Горячая клавиша: {cfg['hotkeys']['toggle_overlay'].upper()}")
-        b_ai = button(row, "🧠 Совет ИИ", app.ask_ai)
+        b_ai = button(row, "🧠 Совет", app.ask_ai)
         b_ai.pack(side="left", padx=8)
-        Tooltip(b_ai, f"Горячая клавиша: {cfg['hotkeys']['ask_ai'].upper()}. Нужен ключ Claude API в настройках.")
+        Tooltip(b_ai, f"Горячая клавиша: {cfg['hotkeys']['ask_ai'].upper()}. Советы на ближайшие минуты — работает без ключа.")
 
         # --- враги
         en = self.card(left, "Герои противника")
@@ -595,7 +596,7 @@ class Panel(tk.Frame):
         st = self.card(right, "Клавиши")
         hk = cfg["hotkeys"]
         for k, t in (("toggle_assistant", "вкл/выкл помощника"), ("toggle_overlay", "показать/скрыть окно"),
-                     ("enemies", "ввести врагов"), ("ask_ai", "совет ИИ")):
+                     ("enemies", "ввести врагов"), ("ask_ai", "совет")):
             r = tk.Frame(st, bg=CARD)
             r.pack(fill="x", padx=14, pady=1)
             tk.Label(r, text=hk[k].upper(), bg=CARD2, fg=WARN, font=F(9, "bold"), width=8).pack(side="left")
