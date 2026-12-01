@@ -1,0 +1,156 @@
+"""Самопроверка на настоящей Windows (запускается в GitHub Actions).
+
+DotaAI.exe --selftest [--shots папка]
+Создаёт фальшивую библиотеку Steam во временной папке, проходит мастер установки,
+имитирует матч через GSI и проверяет подсказки. Результат пишет в selftest_result.txt
+рядом с текущей папкой; код выхода 0 = успех.
+"""
+import json
+import os
+import sys
+import tempfile
+import time
+import traceback
+import urllib.request
+
+ROOT = tempfile.mkdtemp(prefix="dotaai_selftest_")
+STEAM = os.path.join(ROOT, "Steam")
+LIB = os.path.join(ROOT, "Library")
+DOTA = os.path.join(LIB, "steamapps", "common", "dota 2 beta")
+
+
+def prepare_env():
+    os.environ["DOTA_AI_DATA"] = os.path.join(ROOT, "data")
+    os.environ["DOTA_AI_STEAM"] = STEAM
+    os.makedirs(os.path.join(STEAM, "steamapps"), exist_ok=True)
+    os.makedirs(os.path.join(DOTA, "game", "dota", "cfg"), exist_ok=True)
+    os.makedirs(os.path.join(STEAM, "userdata", "1", "config"), exist_ok=True)
+    with open(os.path.join(STEAM, "steamapps", "libraryfolders.vdf"), "w") as f:
+        f.write('"libraryfolders"\n{\n\t"0"\t{ "path"\t"%s" }\n\t"1"\t{ "path"\t"%s" }\n}\n'
+                % (STEAM.replace("\\", "\\\\"), LIB.replace("\\", "\\\\")))
+    with open(os.path.join(STEAM, "userdata", "1", "config", "localconfig.vdf"), "w") as f:
+        f.write('"UserLocalConfigStore"\n{\n\t"Software"\n\t{\n\t\t"Valve"\n\t\t{\n\t\t\t"Steam"\n\t\t\t{\n'
+                '\t\t\t\t"apps"\n\t\t\t\t{\n\t\t\t\t\t"570"\n\t\t\t\t\t{\n\t\t\t\t\t\t"LaunchOptions"\t\t"-novid"\n'
+                '\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t}\n}\n')
+
+
+def run():
+    shots = None
+    if "--shots" in sys.argv:
+        shots = os.path.abspath(sys.argv[sys.argv.index("--shots") + 1])
+        os.makedirs(shots, exist_ok=True)
+    log = []
+
+    def ok(cond, msg):
+        log.append(("OK   " if cond else "FAIL ") + msg)
+        if not cond:
+            raise AssertionError(msg)
+
+    import app as A
+    import setup_core as core
+
+    def pump(w, sec=0.5):
+        end = time.time() + sec
+        while time.time() < end:
+            w.update()
+            time.sleep(0.02)
+
+    def snap(name, w, box=None):
+        if not shots:
+            return
+        try:
+            from PIL import ImageGrab
+            pump(w, 0.4)
+            if box is None:
+                box = (w.winfo_rootx(), w.winfo_rooty(),
+                       w.winfo_rootx() + w.winfo_width(), w.winfo_rooty() + w.winfo_height())
+            ImageGrab.grab(bbox=box).save(os.path.join(shots, name + ".png"))
+        except Exception as e:
+            log.append(f"WARN screenshot {name}: {e}")
+
+    app = A.App()
+    app.geometry("1000x650+40+40")
+    pump(app)
+    wz = app.frame
+    ok(isinstance(wz, A.Wizard), "мастер установки открылся при первом запуске")
+    for i in range(7):
+        wz.step = i
+        wz.show()
+        if i == 1:
+            ok(core.normalize_dota_path(wz.v_path.get()) == os.path.normpath(DOTA), "Dota 2 найдена автоматически")
+        if i == 5:
+            ok(core.launch_option_state() is False, "параметр запуска определён как отсутствующий")
+            wz.auto_launch()
+            ok(core.launch_option_state() is True, "параметр запуска добавлен автоматически")
+            wz.refresh_lo()
+        pump(app, 0.3)
+        snap(f"{i + 1}_wizard", app)
+        if i < 6:
+            leave = getattr(wz, f"leave{i}", None)
+            ok(leave is None or leave(), f"шаг {i + 1} пройден")
+
+    wz.do_install()
+    for _ in range(200):
+        pump(app, 0.05)
+        if wz.done:
+            break
+    snap("7_wizard_done", app)
+    ok(wz.done, "установка завершена")
+    ok(os.path.exists(core.gsi_path(DOTA)), "конфиг GSI записан в папку Dota")
+    ok(os.path.exists(os.path.join(core.bots_path(DOTA), "builds.lua")), "ИИ-бот установлен")
+
+    app.show_panel()
+    pump(app, 1)
+    ok(isinstance(app.frame, A.Panel), "панель управления открылась")
+    # ждём справочник OpenDota (на GitHub интернет есть)
+    for _ in range(60):
+        if app.od.heroes:
+            break
+        pump(app, 0.5)
+    log.append(f"INFO OpenDota: героев {len(app.od.heroes)}, предметов {len(app.od.items)}")
+
+    cfg = app.cfg
+    state = {"auth": {"token": cfg["gsi_token"]}, "map": {"clock_time": 898},
+             "player": {"gold": 4200, "gpm": 520, "kills": 5, "deaths": 2, "assists": 7},
+             "hero": {"name": "npc_dota_hero_phantom_assassin", "level": 12, "alive": True,
+                      "health_percent": 24, "mana_percent": 60, "buyback_cost": 900, "buyback_cooldown": 0},
+             "items": {"slot0": {"name": "item_power_treads"}, "teleport0": {"name": "empty"}}}
+    req = urllib.request.Request(f"http://127.0.0.1:{cfg['gsi_port']}/", data=json.dumps(state).encode(),
+                                 method="POST")
+    urllib.request.urlopen(req, timeout=5).read()
+    app.frame.v_enemies.set("хускар, рики, войд, lina, sniper")
+    app.frame.apply_enemies()
+    pump(app, 2)
+    ok(app.server.connected, "данные из игры (GSI) приняты")
+    text = app.overlay.text.get("1.0", "end")
+    ok("Против врагов" in text and "Spirit Vessel" in text, "оверлей показывает контр-предметы")
+    ok("Phantom Assassin" in text, "оверлей показывает героя")
+    if app.od.heroes:
+        ok("Вещи (популярная сборка)" in text, "оверлей показывает сборку по статистике OpenDota")
+    log.append("INFO overlay:\n" + text.strip())
+    app.overlay.win.geometry("430x460+1060+40")
+    pump(app, 0.5)
+    snap("8_panel", app)
+    snap("9_overlay", app.overlay.win)
+
+    app.toggle_assistant()
+    pump(app, 0.6)
+    ok("на паузе" in app.overlay.text.get("1.0", "end"), "помощник выключается")
+    app.toggle_assistant()
+
+    removed = core.uninstall(DOTA)
+    ok("конфиг GSI" in removed and "ИИ-бот" in removed, "удаление из Dota работает")
+    return log
+
+
+def main():
+    prepare_env()
+    code, log = 0, []
+    try:
+        log = run()
+    except Exception:
+        code = 1
+        log.append(traceback.format_exc())
+    with open("selftest_result.txt", "w", encoding="utf-8") as f:
+        f.write("\n".join(log) + f"\nRESULT: {'PASS' if code == 0 else 'FAIL'}\n")
+    os._exit(code)

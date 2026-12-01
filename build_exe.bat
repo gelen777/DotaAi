@@ -21,7 +21,7 @@ python -m pip install pyinstaller keyboard anthropic
 if errorlevel 1 goto fail
 echo.
 echo [2/3] Собираю exe...
-python -m PyInstaller --noconfirm --clean --onefile --windowed --name DotaAI --icon icon.ico ^
+python -m PyInstaller --noconfirm --clean --onefile --windowed --name DotaAI --icon icon.ico --add-data "VERSION;." ^
   --add-data "bots;bots" ^
   --add-data "gamestate_integration_ai_assistant.cfg;." ^
   --add-data "icon.ico;." --add-data "icon.png;." ^

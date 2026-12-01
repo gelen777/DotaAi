@@ -1,47 +1,76 @@
-# Сборка DotaAI.exe на Windows-сервере GitHub.
-# push в main  -> exe в артефактах (вкладка Actions)
-# тег v*       -> exe публикуется в Releases
+# Сборка и проверка DotaAI.exe на Windows-сервере GitHub.
+# Каждый push в main: сборка -> самопроверка (исходники + exe) -> публикация в Releases (версия из файла VERSION).
 name: Build DotaAI.exe
 on:
   workflow_dispatch:
   push:
     branches: [main]
-    tags: ["v*"]
 permissions:
   contents: write
 jobs:
   build:
     runs-on: windows-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - name: Install dependencies
-        run: pip install pyinstaller keyboard anthropic
-      - name: Smoke test
-        run: python -c "import app, setup_core, engine, opendota, assistant, ai_advisor; print('imports ok')"
+        run: pip install pyinstaller keyboard anthropic pillow
+
+      - name: Self-test (source, with screenshots)
+        shell: pwsh
+        run: |
+          python app.py --selftest --shots screenshots
+          $code = $LASTEXITCODE
+          Get-Content selftest_result.txt -Encoding UTF8
+          if ($code -ne 0) { throw "self-test failed" }
+
       - name: Build exe
         run: >
           pyinstaller --noconfirm --clean --onefile --windowed --name DotaAI --icon icon.ico
           --add-data "bots;bots" --add-data "gamestate_integration_ai_assistant.cfg;."
-          --add-data "icon.ico;." --add-data "icon.png;." --collect-submodules keyboard app.py
-      - name: Check exe
+          --add-data "icon.ico;." --add-data "icon.png;." --add-data "VERSION;."
+          --collect-submodules keyboard --exclude-module PIL app.py
+
+      - name: Self-test (exe)
         shell: pwsh
         run: |
-          $f = Get-Item dist/DotaAI.exe
-          "DotaAI.exe size: {0:N1} MB" -f ($f.Length / 1MB)
-          if ($f.Length -lt 5MB) { throw "exe is too small" }
+          Remove-Item selftest_result.txt -ErrorAction SilentlyContinue
+          $p = Start-Process -FilePath dist\DotaAI.exe -ArgumentList '--selftest' -Wait -PassThru
+          Get-Content selftest_result.txt -Encoding UTF8
+          "exit code: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { throw "exe self-test failed" }
+          "DotaAI.exe size: {0:N1} MB" -f ((Get-Item dist\DotaAI.exe).Length / 1MB)
+
       - uses: actions/upload-artifact@v4
         with:
           name: DotaAI
           path: dist/DotaAI.exe
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots
+          path: screenshots/
+
+      - name: Read version
+        id: ver
+        shell: pwsh
+        run: "\"v=$((Get-Content VERSION).Trim())\" >> $env:GITHUB_OUTPUT"
       - name: Publish release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: v${{ steps.ver.outputs.v }}
+          target_commitish: ${{ github.sha }}
+          name: Dota AI Assistant v${{ steps.ver.outputs.v }}
+          make_latest: true
           files: dist/DotaAI.exe
-          name: Dota AI Assistant ${{ github.ref_name }}
           body: |
-            Скачайте **DotaAI.exe** ниже и запустите — откроется мастер установки.
-            Если Windows покажет «Неизвестный издатель»: «Подробнее» → «Выполнить в любом случае».
+            ## Как установить
+            1. Скачайте **DotaAI.exe** ниже (раздел Assets).
+            2. Запустите — откроется мастер установки с подсказками.
+            3. Если Windows покажет «Система Windows защитила ваш компьютер»: **Подробнее → Выполнить в любом случае** (у программы нет платной цифровой подписи).
+
+            Сборка прошла автоматическую самопроверку на Windows: мастер установки, подключение к игре, подсказки, ИИ-бот, удаление.

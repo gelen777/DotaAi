@@ -3,10 +3,15 @@
 Первый запуск → мастер установки (6 шагов с подсказками).
 Дальше → панель управления: включение/выключение помощника, ввод врагов, ИИ-бот, настройки.
 """
+import sys
+
+if "--selftest" in sys.argv:  # самопроверка: подменяем папки до загрузки настроек
+    import selftest
+    selftest.prepare_env()
+
 import os
 import queue
 import subprocess
-import sys
 import threading
 import tkinter as tk
 import webbrowser
@@ -19,7 +24,7 @@ from engine import Advisor, fmt_time
 from opendota import OpenDota
 from paths import DATA_DIR, load_config, save_config
 
-VERSION = "1.1"
+VERSION = open(__import__("paths").resource("VERSION")).read().strip() if __import__("os").path.exists(__import__("paths").resource("VERSION")) else "dev"
 
 # ---------------------------------------------------------------- оформление
 BG = "#0f1318"
@@ -835,6 +840,10 @@ class App(tk.Tk):
 
 
 def main():
+    if "--selftest" in sys.argv:
+        import selftest
+        selftest.main()
+        return
     App(force_setup="--setup" in sys.argv).mainloop()
 
 
