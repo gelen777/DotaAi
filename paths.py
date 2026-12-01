@@ -40,6 +40,7 @@ DEFAULT_CONFIG = {
                ["Руны мудрости", 420, 420], ["Лотосы", 180, 180]],
     "autostart_assistant": True,
     "minimize_panel_in_game": True,
+    "auto_update_check": True,
 }
 
 

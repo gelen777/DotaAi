@@ -172,6 +172,39 @@ def run():
     ok("на паузе" in app.overlay.text.get("1.0", "end"), "помощник выключается")
     app.toggle_assistant()
 
+    # --- обновления ---
+    import updater
+    ok(updater.is_newer("1.10", "1.9") and updater.is_newer("v2.0", "1.3") and not updater.is_newer("1.3", "1.3")
+       and not updater.is_newer("1.2.9", "1.3"), "сравнение версий")
+    fake = {"tag_name": "v9.9", "body": "x", "assets": [{"name": "DotaAI.exe", "size": 1,
+                                                         "browser_download_url": "https://example/DotaAI.exe"}]}
+    info = updater.parse_release(fake, A.VERSION)
+    ok(info["available"] and info["version"] == "9.9", "новая версия распознаётся")
+    app.on_update_result(info, True)
+    pump(app, 0.3)
+    ok(app.frame.banner.winfo_ismapped() and "9.9" in app.frame.banner_text.cget("text"), "появляется кнопка «Обновить»")
+    snap("11_update_banner", app)
+    app.frame.hide_banner()
+    # подмена exe (на копиях-пустышках)
+    tdir = os.path.join(ROOT, "upd")
+    os.makedirs(tdir)
+    target, new = os.path.join(tdir, "DotaAI.exe"), os.path.join(tdir, "new.bin")
+    open(target, "wb").write(b"OLD")
+    open(new, "wb").write(b"NEW")
+    old = updater.replace_exe(new, target)
+    ok(open(target, "rb").read() == b"NEW" and open(old, "rb").read() == b"OLD", "замена exe на новую версию")
+    real = updater.check(A.VERSION)
+    if "error" in real:
+        log.append("INFO проверка обновлений на GitHub: " + real["error"])
+    else:
+        log.append(f"INFO GitHub: последняя версия {real['version']}, у нас {A.VERSION}")
+        try:
+            path = updater.download(real["url"], real["size"])
+            ok(os.path.getsize(path) == real["size"], "скачивание обновления с GitHub")
+            os.remove(path)
+        except Exception as e:  # репозиторий ещё приватный
+            log.append(f"WARN скачать обновление не удалось: {e}")
+
     removed = core.uninstall(DOTA)
     ok("конфиг GSI" in removed and "ИИ-бот" in removed, "удаление из Dota работает")
     return log

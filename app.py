@@ -18,6 +18,7 @@ import webbrowser
 from tkinter import filedialog, messagebox, ttk
 
 import setup_core as core
+import updater
 from ai_advisor import AIAdvisor
 from assistant import GSIServer, Overlay
 from engine import Advisor, fmt_time
@@ -132,6 +133,7 @@ class Wizard(tk.Frame):
         self.v_bots = tk.BooleanVar(value=cfg.get("install_bots", True))
         self.v_short = tk.BooleanVar(value=True)
         self.v_autostart = tk.BooleanVar(value=cfg.get("autostart_assistant", True))
+        self.v_upd = tk.BooleanVar(value=cfg.get("auto_update_check", True))
         self.v_key = tk.StringVar(value=cfg.get("anthropic_api_key", ""))
         self.v_model = tk.StringVar(value=cfg.get("ai_model", "claude-haiku-5-5"))
         self.v_hk = {k: tk.StringVar(value=v) for k, v in cfg["hotkeys"].items()}
@@ -297,6 +299,8 @@ class Wizard(tk.Frame):
               "Скрипты бота в папке игры. Если там уже есть другие скрипты ботов, я сохраню их копию.").pack(fill="x", pady=4)
         check(self.body, "Ярлыки на рабочем столе и в меню «Пуск»", self.v_short).pack(fill="x", pady=4)
         check(self.body, "Сразу включать помощника при запуске программы", self.v_autostart).pack(fill="x", pady=4)
+        check(self.body, "Проверять обновления при запуске", self.v_upd,
+              "Если вышла новая версия, в панели появится кнопка «Обновить». Без вашего согласия ничего не скачивается.").pack(fill="x", pady=4)
 
     # ---------- 3. ИИ ----------
     def page3(self):
@@ -476,6 +480,7 @@ class Wizard(tk.Frame):
         dota = core.normalize_dota_path(self.v_path.get())
         want_bots, want_short = self.v_bots.get(), self.v_short.get()
         cfg.update(dota_path=dota, install_bots=want_bots, autostart_assistant=self.v_autostart.get(),
+                   auto_update_check=self.v_upd.get(),
                    anthropic_api_key=self.v_key.get().strip(), ai_model=self.v_model.get())
         cfg["hotkeys"] = {k: v.get() for k, v in self.v_hk.items()}
 
@@ -542,8 +547,16 @@ class Panel(tk.Frame):
         self.chip_bot = self.chip("ИИ-бот")
         Tooltip(self.chip_lo, "Параметр запуска -gamestateintegration в Steam. Настраивается в ⚙ Настройки → шаг 6.")
 
+        # полоса «доступно обновление» (скрыта, пока нечего показать)
+        self.banner = tk.Frame(self, bg="#1f3a2a")
+        self.banner_text = tk.Label(self.banner, text="", bg="#1f3a2a", fg="#d8f5e1", font=F(10, "bold"))
+        self.banner_text.pack(side="left", padx=16, pady=8)
+        self.banner_btns = tk.Frame(self.banner, bg="#1f3a2a")
+        self.banner_btns.pack(side="right", padx=12)
+
         body = tk.Frame(self, bg=BG)
         body.pack(fill="both", expand=True, padx=20, pady=14)
+        self.body_frame = body
         left = tk.Frame(body, bg=BG)
         left.pack(side="left", fill="both", expand=True)
         right = tk.Frame(body, bg=BG, width=330)
@@ -606,9 +619,25 @@ class Panel(tk.Frame):
         bottom = tk.Frame(right, bg=BG)
         bottom.pack(fill="x", pady=(6, 0))
         button(bottom, "⚙  Настройки", app.show_wizard).pack(fill="x", pady=2)
+        b_upd = button(bottom, f"⟳  Обновления (версия {VERSION})", lambda: app.check_updates(silent=False))
+        b_upd.pack(fill="x", pady=2)
+        Tooltip(b_upd, "Проверить, вышла ли новая версия, и установить её в один клик")
         button(bottom, "Удалить из Dota 2", self.uninstall, "danger").pack(fill="x", pady=2)
 
         self.refresh_static()
+
+    def show_banner(self, text, buttons=(), color="#1f3a2a"):
+        for w in self.banner_btns.winfo_children():
+            w.destroy()
+        for w in (self.banner, self.banner_text, self.banner_btns):
+            w.configure(bg=color)
+        self.banner_text.configure(text=text, bg=color)
+        for label, cmd, kind in buttons:
+            button(self.banner_btns, label, cmd, kind, pady=4).pack(side="left", padx=4, pady=4)
+        self.banner.pack(fill="x", before=self.body_frame)
+
+    def hide_banner(self):
+        self.banner.pack_forget()
 
     def card(self, parent, title):
         c = tk.Frame(parent, bg=CARD, highlightthickness=1, highlightbackground=LINE)
@@ -729,10 +758,17 @@ class App(tk.Tk):
         self.events = queue.Queue()
         self.protocol("WM_DELETE_WINDOW", self.on_close)
 
+        updater.cleanup_old()
+        self.update_info = None
         if force_setup or not self.cfg.get("installed"):
             self.show_wizard()
         else:
             self.show_panel()
+            if "--updated" in sys.argv and isinstance(self.frame, Panel):
+                self.frame.show_banner(f"✔  Программа обновлена до версии {VERSION}",
+                                       [("OK", self.frame.hide_banner, "ok")])
+            elif self.cfg.get("auto_update_check", True) and "--selftest" not in sys.argv:
+                self.after(1500, lambda: self.check_updates(silent=True))
         self.after(500, self.loop)
 
     def _set_icon(self):
@@ -775,10 +811,15 @@ class App(tk.Tk):
             threading.Thread(target=self.od.load_constants, daemon=True).start()
         self.ai = AIAdvisor(cfg.get("anthropic_api_key", ""), cfg.get("ai_model", "claude-haiku-5-5"))
         if self.server is None:
-            try:
-                self.server = GSIServer(cfg["gsi_port"], cfg["gsi_token"], self.advisor.update)
-                self.server.start()
-            except OSError:
+            import time as _t
+            for attempt in range(12):  # после обновления старая версия может ещё закрываться
+                try:
+                    self.server = GSIServer(cfg["gsi_port"], cfg["gsi_token"], self.advisor.update)
+                    self.server.start()
+                    break
+                except OSError:
+                    _t.sleep(0.5)
+            if self.server is None:
                 messagebox.showerror("Порт занят", f"Порт {cfg['gsi_port']} уже занят.\n"
                                                    "Скорее всего программа уже запущена — проверьте панель задач.")
                 self.destroy()
@@ -810,6 +851,91 @@ class App(tk.Tk):
                 self._hotkey_handles.append(keyboard.add_hotkey(hk[name], lambda e=ev: self.events.put(e)))
             except Exception as e:  # неверная клавиша или нет прав — работают кнопки
                 log(f"Горячая клавиша {hk[name]!r} не назначена:", e)
+
+    # ---------- обновления ----------
+    def check_updates(self, silent=True):
+        def work():
+            info = updater.check(VERSION)
+            self.events.put(("update_result", info, silent))
+        threading.Thread(target=work, daemon=True).start()
+        if not silent and isinstance(self.frame, Panel):
+            self.frame.show_banner("Проверяю обновления…", color="#22303f")
+
+    def on_update_result(self, info, silent):
+        panel = self.frame if isinstance(self.frame, Panel) else None
+        if "error" in info:
+            log("Обновления:", info["error"])
+            if panel and not silent:
+                panel.show_banner("Не удалось проверить обновления: " + info["error"],
+                                  [("Открыть страницу", lambda: webbrowser.open(updater.RELEASES_PAGE), "normal"),
+                                   ("✕", panel.hide_banner, "ghost")], color="#3a2a1f")
+            return
+        self.update_info = info
+        if info["available"]:
+            if panel:
+                panel.show_banner(f"⬆  Доступна новая версия {info['version']} (у вас {VERSION})",
+                                  [("Обновить", lambda: self.start_update(info), "primary"),
+                                   ("Что нового", lambda: self.show_notes(info), "normal"),
+                                   ("Позже", panel.hide_banner, "ghost")])
+        elif panel and not silent:
+            panel.show_banner(f"✔  У вас последняя версия ({VERSION})", [("OK", panel.hide_banner, "ok")])
+
+    def show_notes(self, info):
+        messagebox.showinfo(f"Что нового в {info['version']}", info.get("notes") or "Описание не указано.")
+
+    def start_update(self, info):
+        if not getattr(sys, "frozen", False):
+            webbrowser.open(info.get("page") or updater.RELEASES_PAGE)
+            return
+        dlg = tk.Toplevel(self)
+        dlg.title("Обновление")
+        dlg.configure(bg=BG)
+        dlg.geometry("420x150")
+        dlg.transient(self)
+        dlg.grab_set()
+        tk.Label(dlg, text=f"Скачиваю версию {info['version']}…", bg=BG, fg=TXT, font=F(11, "bold")
+                 ).pack(anchor="w", padx=20, pady=(18, 8))
+        bar = ttk.Progressbar(dlg, length=380, mode="determinate", maximum=100)
+        bar.pack(padx=20)
+        status = tk.Label(dlg, text="", bg=BG, fg=DIM, font=F(9))
+        status.pack(anchor="w", padx=20, pady=8)
+        q = queue.Queue()
+
+        def work():
+            try:
+                path = updater.download(info["url"], info.get("size", 0),
+                                        progress=lambda d, t: q.put(("p", d, t)))
+                q.put(("done", path, 0))
+            except Exception as e:
+                q.put(("err", str(e), 0))
+
+        def poll():
+            while not q.empty():
+                kind, a, b = q.get()
+                if kind == "p":
+                    bar["value"] = a * 100 / b if b else 0
+                    status.configure(text=f"{a / 1048576:.1f} из {b / 1048576:.1f} МБ" if b else f"{a / 1048576:.1f} МБ")
+                elif kind == "done":
+                    status.configure(text="Устанавливаю и перезапускаю…")
+                    dlg.update()
+                    try:
+                        save_config(self.cfg)
+                        updater.apply_and_restart(a)
+                    except Exception as e:
+                        messagebox.showerror("Обновление", f"Не удалось установить обновление:\n{e}", parent=dlg)
+                        dlg.destroy()
+                        return
+                    if self.server:
+                        self.server.stop()
+                    os._exit(0)
+                else:
+                    messagebox.showerror("Обновление", f"Не удалось скачать обновление:\n{a}", parent=dlg)
+                    dlg.destroy()
+                    return
+            dlg.after(100, poll)
+
+        threading.Thread(target=work, daemon=True).start()
+        poll()
 
     def toggle_assistant(self):
         if self.overlay:
@@ -849,8 +975,12 @@ class App(tk.Tk):
 
     def loop(self):
         while not self.events.empty():
+            ev = self.events.get()
+            if isinstance(ev, tuple) and ev[0] == "update_result":
+                self.on_update_result(ev[1], ev[2])
+                continue
             {"overlay": self.toggle_overlay, "assistant": self.toggle_assistant,
-             "enemies": self.open_enemies, "ai": self.ask_ai}[self.events.get()]()
+             "enemies": self.open_enemies, "ai": self.ask_ai}[ev]()
         connected = self.server is not None and self.server.connected
         # матч начался — убираем панель, чтобы не мешала; всё управление в окне поверх игры
         if connected and not getattr(self, "_auto_minimized", False) and self.cfg.get("minimize_panel_in_game", True):
