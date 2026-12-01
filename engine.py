@@ -1,0 +1,205 @@
+"""Движок анализа: получает состояние игры из GSI и выдаёт подсказки."""
+import difflib
+
+from knowledge import ALIASES, CONSUMABLES, COUNTERS, DEFAULT_TIMERS, prettify
+
+
+def fmt_time(sec: int) -> str:
+    sign = "-" if sec < 0 else ""
+    sec = abs(int(sec))
+    return f"{sign}{sec // 60}:{sec % 60:02d}"
+
+
+class Advisor:
+    def __init__(self, od, timers=None, timer_warn=20):
+        self.od = od
+        self.timers = timers or DEFAULT_TIMERS
+        self.timer_warn = timer_warn
+        self.state = {}
+        self.enemies = []          # внутренние имена
+        self.my_hero = None
+        self._pop_cache = {}
+        self._mu_cache = {}
+
+    # ---------- ввод ----------
+    def update(self, gsi: dict):
+        self.state = gsi or {}
+        name = (self.state.get("hero") or {}).get("name")
+        if name:
+            self.my_hero = name.replace("npc_dota_hero_", "")
+
+    def resolve_hero(self, text: str):
+        t = text.strip().lower()
+        if not t:
+            return None
+        if t in ALIASES:
+            return ALIASES[t]
+        names = {}
+        for internal, h in self.od.heroes.items():
+            names[h["localized_name"].lower()] = internal
+            names[internal.replace("_", " ")] = internal
+        for internal in COUNTERS:
+            names.setdefault(internal.replace("_", " "), internal)
+        if t in names:
+            return names[t]
+        m = difflib.get_close_matches(t, list(names) + list(ALIASES), n=1, cutoff=0.6)
+        if m:
+            return ALIASES.get(m[0]) or names[m[0]]
+        return None
+
+    def set_enemies(self, text: str):
+        found, unknown = [], []
+        for part in text.replace(";", ",").split(","):
+            if not part.strip():
+                continue
+            h = self.resolve_hero(part)
+            (found if h else unknown).append(h or part.strip())
+        self.enemies = found[:5]
+        return found, unknown
+
+    # ---------- анализ ----------
+    def _inventory(self):
+        items = self.state.get("items") or {}
+        owned = set()
+        has_tp = False
+        for slot, it in items.items():
+            n = (it or {}).get("name", "empty")
+            if n == "empty":
+                continue
+            owned.add(n.replace("item_", ""))
+            if n == "item_tpscroll" or slot.startswith("teleport"):
+                has_tp = True
+        return owned, has_tp
+
+    def _popularity(self):
+        if self.my_hero not in self._pop_cache:
+            self._pop_cache[self.my_hero] = self.od.item_popularity(self.my_hero) if self.my_hero else {}
+        return self._pop_cache[self.my_hero]
+
+    def _matchups(self):
+        if self.my_hero not in self._mu_cache:
+            self._mu_cache[self.my_hero] = self.od.matchups(self.my_hero) if self.my_hero else {}
+        return self._mu_cache[self.my_hero]
+
+    def analyze(self):
+        """Возвращает словарь секций: {заголовок: [строки]}"""
+        out = {}
+        m = self.state.get("map") or {}
+        p = self.state.get("player") or {}
+        h = self.state.get("hero") or {}
+        clock = m.get("clock_time", 0)
+        gold = p.get("gold", 0)
+        owned, has_tp = self._inventory()
+
+        # --- состояние героя ---
+        st = []
+        if self.my_hero:
+            st.append(f"{self.od.hero_name(self.my_hero)} ур.{h.get('level', '?')} | "
+                      f"{fmt_time(clock)} | золото {gold} | GPM {p.get('gpm', 0)}")
+        if h and h.get("alive") is False:
+            bb_cost, bb_cd = h.get("buyback_cost", 0), h.get("buyback_cooldown", 0)
+            line = f"Мёртв, респаун {h.get('respawn_seconds', 0)} c."
+            if bb_cd > 0:
+                line += f" Байбэк на КД ({bb_cd} c)."
+            elif gold >= bb_cost:
+                line += f" Байбэк доступен ({bb_cost})."
+            else:
+                line += f" На байбэк не хватает {bb_cost - gold}."
+            st.append(line)
+        elif h:
+            hp = h.get("health_percent", 100)
+            if hp <= 30:
+                st.append(f"⚠ HP {hp}% — отходи или лечись")
+            if h.get("mana_percent", 100) <= 15:
+                st.append(f"⚠ Мана {h.get('mana_percent')}%")
+            if clock > 0 and not has_tp:
+                st.append("⚠ Нет свитка телепорта — купи TP")
+            if h.get("buyback_cost") and clock > 25 * 60 and gold < h["buyback_cost"]:
+                st.append(f"Копи на байбэк: нужно {h['buyback_cost']}")
+        if st:
+            out["Состояние"] = st
+
+        # --- следующие вещи по статистике OpenDota ---
+        pop = self._popularity()
+        if pop:
+            if clock < 0:
+                phases = ["start_game_items"]
+            elif clock < 10 * 60:
+                phases = ["early_game_items", "mid_game_items"]
+            elif clock < 25 * 60:
+                phases = ["mid_game_items", "late_game_items"]
+            else:
+                phases = ["late_game_items", "mid_game_items"]
+            recs = []
+            for ph in phases:
+                for key in pop.get(ph, []):
+                    if key in owned or key in recs or key.startswith("recipe"):
+                        continue
+                    if ph != "start_game_items" and key in CONSUMABLES:
+                        continue
+                    if self.od.item_cost(key) <= 0:
+                        continue
+                    recs.append(key)
+            lines = []
+            for key in recs[:4]:
+                cost = self.od.item_cost(key)
+                need = cost - gold
+                lines.append(f"{self.od.item_name(key)} ({cost})" +
+                             (" — хватает золота ✔" if need <= 0 else f" — не хватает {need}"))
+            if lines:
+                out["Вещи (популярная сборка)"] = lines
+
+        # --- против врагов ---
+        if self.enemies:
+            lines = []
+            mu = self._matchups()
+            danger = sorted(((mu[e], e) for e in self.enemies if e in mu))
+            if danger and danger[0][0] < 0.48:
+                wr, e = danger[0]
+                lines.append(f"Самый неудобный: {self.od.hero_name(e)} (ваш винрейт {wr:.0%})")
+            items_needed = {}
+            for e in self.enemies:
+                for item, why in COUNTERS.get(e, []):
+                    key = item.replace("item_", "")
+                    if key in owned:
+                        continue
+                    items_needed.setdefault(key, []).append((self.od.hero_name(e), why))
+            # сначала вещи, которые закрывают сразу нескольких врагов
+            for key, reasons in sorted(items_needed.items(), key=lambda kv: -len(kv[1]))[:5]:
+                who = ", ".join(r[0] for r in reasons)
+                lines.append(f"{self.od.item_name(key)} — против {who}: {reasons[0][1]}")
+            no_data = [self.od.hero_name(e) for e in self.enemies if e not in COUNTERS]
+            if no_data:
+                lines.append("Нет в базе: " + ", ".join(no_data) + " (F10 — спросить ИИ)")
+            out["Против врагов"] = lines
+        else:
+            out["Против врагов"] = ["F7 — ввести героев противника"]
+
+        # --- таймеры ---
+        tl = []
+        if clock >= -90:
+            for name, first, interval in self.timers:
+                if clock < first:
+                    nxt = first
+                else:
+                    nxt = first + ((clock - first) // interval + 1) * interval
+                left = nxt - clock
+                if left <= self.timer_warn:
+                    tl.append(f"⏰ {name} через {left} c ({fmt_time(nxt)})")
+        if tl:
+            out["Таймеры"] = tl
+        return out
+
+    def summary_for_ai(self) -> str:
+        """Короткое текстовое описание ситуации для ИИ-советника."""
+        m = self.state.get("map") or {}
+        p = self.state.get("player") or {}
+        h = self.state.get("hero") or {}
+        owned, _ = self._inventory()
+        return (
+            f"Мой герой: {self.od.hero_name(self.my_hero) if self.my_hero else 'неизвестно'}, "
+            f"уровень {h.get('level')}, время {fmt_time(m.get('clock_time', 0))}, "
+            f"золото {p.get('gold')}, K/D/A {p.get('kills')}/{p.get('deaths')}/{p.get('assists')}, "
+            f"GPM {p.get('gpm')}, предметы: {', '.join(sorted(owned)) or 'нет'}. "
+            f"Враги: {', '.join(self.od.hero_name(e) for e in self.enemies) or 'не указаны'}."
+        )
