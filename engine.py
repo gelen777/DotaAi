@@ -139,6 +139,9 @@ class Advisor:
                         continue
                     if self.od.item_cost(key) <= 0:
                         continue
+                    # в середине и конце игры — только готовые вещи, а не их части
+                    if ph in ("mid_game_items", "late_game_items") and not self.od.is_assembled(key):
+                        continue
                     recs.append(key)
             lines = []
             for key in recs[:4]:

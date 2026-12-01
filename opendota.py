@@ -53,7 +53,8 @@ class OpenDota:
             self.hero_by_id[h["id"]] = internal
         items = self._get("/constants/items") or {}
         for key, it in items.items():
-            self.items[key] = {"dname": it.get("dname") or key, "cost": it.get("cost") or 0}
+            self.items[key] = {"dname": it.get("dname") or key, "cost": it.get("cost") or 0,
+                               "assembled": bool(it.get("components"))}
         self.item_ids = self._get("/constants/item_ids") or {}
         return bool(self.heroes)
 
@@ -63,6 +64,11 @@ class OpenDota:
 
     def item_cost(self, key: str) -> int:
         return self.items.get(key.replace("item_", ""), {}).get("cost", 0)
+
+    def is_assembled(self, key: str) -> bool:
+        """Собранный предмет (есть компоненты). Если справочника нет — считаем собранным."""
+        it = self.items.get(key.replace("item_", ""))
+        return True if it is None else it.get("assembled", True)
 
     def hero_name(self, internal: str) -> str:
         internal = internal.replace("npc_dota_hero_", "")
